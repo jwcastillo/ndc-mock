@@ -45,6 +45,20 @@ code=$(post "orderretrieve?format=json" $t/or.json --data-binary @$t/rq.xml)
 st=$(python3 -c "import json;print(json.load(open('$t/or.json'))['status'])")
 [ "$st" = "Opened" ] || fail "new order is '$st', expected Opened"
 
+# The same order read in XML must say the same thing as the projection.
+code=$(post "orderretrieve" $t/or.xml --data-binary @$t/rq.xml)
+[ "$code" = 200 ] || fail "orderretrieve XML returned $code"
+xmllint --noout $t/or.xml || fail "orderretrieve XML is not well-formed"
+grep -qF "<OrderID>$ORD</OrderID>" $t/or.xml || fail "orderretrieve XML does not name order $ORD"
+grep -qF "<StatusCode>OPENED</StatusCode>" $t/or.xml || fail "new order is not OPENED in XML"
+
+# And OrderCreate itself must mint one in XML, not only through the projection.
+code=$(post "ordercreate" $t/oc.rs.xml --data-binary @$t/oc.xml)
+[ "$code" = 201 ] || fail "ordercreate XML returned $code, expected 201"
+xmllint --noout $t/oc.rs.xml || fail "ordercreate XML is not well-formed"
+XORD=$(grep -oE '<OrderID>[^<]+' $t/oc.rs.xml | sed -n '1s|<OrderID>||p')
+[ -n "$XORD" ] && [ "$XORD" != "$ORD" ] || fail "ordercreate XML returned order '$XORD', expected a new one"
+
 # 4. Ancillaries and seats must honour the size override.
 code=$(post "servicelist?format=json" $t/sv.json -H 'X-Mock-Offers: 25' --data-binary @$t/op.xml)
 [ "$code" = 200 ] || fail "servicelist returned $code"
@@ -55,6 +69,20 @@ code=$(post "seatavailability?format=json" $t/se.json -H 'X-Mock-Offers: 10' --d
 [ "$code" = 200 ] || fail "seatavailability returned $code"
 n=$(python3 -c "import json;print(json.load(open('$t/se.json'))['count'])")
 [ "$n" = 60 ] || fail "seatavailability returned $n seats, expected 60 (10 rows x 6)"
+
+# The XML must carry the same counts as the projection.
+count() { grep -oE "<$1>" "$2" | wc -l | tr -d ' '; }
+code=$(post "servicelist" $t/sv.xml -H 'X-Mock-Offers: 25' --data-binary @$t/op.xml)
+[ "$code" = 200 ] || fail "servicelist XML returned $code"
+xmllint --noout $t/sv.xml || fail "servicelist XML is not well-formed"
+n=$(count ALaCarteOfferItem $t/sv.xml)
+[ "$n" = 25 ] || fail "servicelist XML carries $n items, expected 25"
+
+code=$(post "seatavailability" $t/se.xml -H 'X-Mock-Offers: 10' --data-binary @$t/op.xml)
+[ "$code" = 200 ] || fail "seatavailability XML returned $code"
+xmllint --noout $t/se.xml || fail "seatavailability XML is not well-formed"
+n=$(count Seat $t/se.xml)
+[ "$n" = 60 ] || fail "seatavailability XML carries $n seats, expected 60 (10 rows x 6)"
 
 # 5. Servicing must change state, and the change must persist.
 for op in orderchange ordercancel; do
@@ -67,6 +95,9 @@ st=$(python3 -c "import json;print(json.load(open('$t/or2.json'))['status'])")
 [ "$st" = "Cancelled" ] || fail "after cancel the order is '$st', expected Cancelled"
 hist=$(python3 -c "import json;print(len(json.load(open('$t/or2.json'))['history']))")
 [ "$hist" -ge 3 ] || fail "history has $hist entries, expected the full transition trail"
+code=$(post "orderretrieve" $t/or2.xml --data-binary @$t/rq.xml)
+[ "$code" = 200 ] || fail "orderretrieve XML after cancel returned $code"
+grep -qF "<StatusCode>CLOSED</StatusCode>" $t/or2.xml || fail "cancelled order is not CLOSED in XML"
 
 # 6. An unknown order must 404 in both formats, not invent one.
 printf '<?xml version="1.0"?><IATA_OrderRetrieveRQ><Request><OrderID>NOPE123</OrderID></Request></IATA_OrderRetrieveRQ>' > $t/bad.xml
@@ -81,4 +112,4 @@ code=$(post "offerprice?format=json" $t/ib.json -H 'X-Mock-Airline: IB' --data-b
 cur=$(python3 -c "import json;print(json.load(open('$t/ib.json'))['pricedOffer']['price']['currency'])")
 [ "$cur" = "EUR" ] || fail "carrier profile did not apply: currency is $cur, expected EUR"
 
-echo "OK: shopping+ordering in XML and JSON, state persists, size overrides honoured, 404 on unknown order, carrier profile applied"
+echo "OK: shopping+ordering in XML and JSON agree, state persists, size overrides honoured, 404 on unknown order, carrier profile applied"
